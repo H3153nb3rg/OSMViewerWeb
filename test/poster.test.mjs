@@ -145,7 +145,7 @@ test('poster svg: basemap from vector tiles lands at the right place', () => {
   assert.ok(Math.abs(+dot[1] - L.x(start.lon)) < tol && Math.abs(+dot[2] - L.y(start.lat)) < tol, `label at ${dot[1]},${dot[2]} vs ${L.x(start.lon)},${L.y(start.lat)}`);
   assert.doesNotMatch(svg, />Hall</, 'colliding label dropped'); assert.doesNotMatch(svg, />Puffer</); assert.doesNotMatch(svg, />Weiler</);
   // lake polygon surrounds the start
-  const lake = new RegExp(`<path d="(M[^"]+)" fill="${T.water}" fill-rule="evenodd"/>`).exec(svg)[1];
+  const lake = new RegExp(`<g fill="${T.water}" fill-rule="evenodd"><path d="(M[^"]+)"/></g>`).exec(svg)[1];
   const lx = [...lake.matchAll(/[ML]([-\d.]+) ([-\d.]+)/g)].map((m) => [+m[1], +m[2]]);
   assert.equal(lx.length, 5);
   assert.ok(Math.min(...lx.map((p) => p[0])) < L.x(start.lon) && Math.max(...lx.map((p) => p[0])) > L.x(start.lon) && Math.min(...lx.map((p) => p[1])) < L.y(start.lat) && Math.max(...lx.map((p) => p[1])) > L.y(start.lat));
@@ -244,4 +244,45 @@ test('poster raster backdrop: resolution is limited by the tile source', () => {
   const img = /<image id="backdrop" x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"/.exec(svg);
   assert.deepEqual(img.slice(1).map(Number), [a4.frame.x, a4.frame.y, a4.frame.w, a4.frame.h].map((v) => Math.round(v * 100) / 100), 'image fills exactly the map frame');
   assert.match(svg, /id="attribution"[^>]*>© Test-Karte</); assert.ok(svg.indexOf('id="backdrop"') < svg.indexOf('id="route"'));
+});
+
+// even-odd containment of one point in one SVG path ("M x y L x y …" rings)
+function evenOddContains(d, X, Y) {
+  let inside = false;
+  for (const ring of d.split('M').filter(Boolean)) {
+    const p = [...('M' + ring).matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [+m[1], +m[2]]);
+    for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+      const [xi, yi] = p[i], [xj, yj] = p[j];
+      if ((yi > Y) !== (yj > Y) && X < ((xj - xi) * (Y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+test('poster basemap: tile buffers do not punch stripes into areas at tile borders', () => {
+  const pts = [{ lat: 47.2, lon: 10.6 }, { lat: 47.4, lon: 12.4 }]; // long track -> several tiles across
+  const L = posterLayout(pts, { size: POSTER_SIZES.A3, textBlock: false });
+  const spec = posterTiles(L, 4);
+  assert.ok(spec.tiles.length >= 2);
+  const E = 4096, B = 256; // OpenMapTiles-like buffer around every tile
+  const square = [[-B, -B], [E + B, -B], [E + B, E + B], [-B, E + B], [-B, -B]];
+  const hole = [[1000, 1000], [1000, 2000], [2000, 2000], [2000, 1000], [1000, 1000]]; // island, opposite winding
+  const tiles = spec.tiles.map((t) => ({ ...t, layers: decodeTile(encodeTile({
+    water: { features: [{ type: 3, props: { class: 'lake' }, geometry: [square, hole] }] },
+    landcover: { features: [{ type: 3, props: { class: 'wood' }, geometry: [square] }, { type: 3, props: { class: 'forest' }, geometry: [[[500, 500], [3500, 500], [3500, 3500], [500, 3500], [500, 500]]] }] },
+  })) }));
+  const T = POSTER_THEMES.hell;
+  const svg = buildPosterSvg({ layout: L, lines: [pts], tiles, options: { lang: 'de' } });
+  const paths = (color) => [...svg.matchAll(new RegExp(`<g fill="${color}" fill-rule="evenodd">(.*?)</g>`, 'g'))]
+    .flatMap((g) => [...g[1].matchAll(/<path d="([^"]+)"/g)].map((m) => m[1]))
+    .concat([...svg.matchAll(new RegExp(`<path d="([^"]+)" fill="${color}" fill-rule="evenodd"/>`, 'g'))].map((m) => m[1]));
+  const covered = (color, X, Y) => paths(color).some((d) => evenOddContains(d, X, Y));
+  const n = 2 ** spec.z, a = spec.tiles[0];
+  const px = (col, gx) => ((col + gx / E) / n - L.ox) * L.k + L.frame.x, py = (row, gy) => ((row + gy / E) / n - L.oy) * L.k + L.frame.y;
+  // a point just inside the buffer overlap at the right edge of the first tile
+  const X = px(a.col ?? a.x, E - 20), Y = py(a.y, 3000);
+  assert.ok(covered(T.water, X, Y), 'water continues across the tile border');
+  assert.ok(covered(T.wood, X, Y), 'forest continues across the tile border');
+  assert.ok(covered(T.wood, px(a.col ?? a.x, 1000), py(a.y, 1000)), 'overlapping forest features stay filled');
+  assert.ok(!covered(T.water, px(a.col ?? a.x, 1500), py(a.y, 1500)), 'islands stay holes');
 });

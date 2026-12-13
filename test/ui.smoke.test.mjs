@@ -634,3 +634,47 @@ test('context menu and settings dialog', async () => {
   assert.match($('#coords').textContent, /^\d{1,2}[C-X] \d+ \d+$/);
   assert.match(env.storage.get('osmviewer-web.settings.v1'), /"coordFormat":"utm"/);
 });
+
+test('poster export: figures, date and profile follow "all visible routes/tracks"', async () => {
+  const { computeStats, formatDistance } = await import('../src/core/stats.js');
+  const prev = globalThis.fetch;
+  globalThis.fetch = async () => { throw new TypeError('offline'); };
+  const blobs = [];
+  const origCreate = URL.createObjectURL; URL.createObjectURL = (b) => { blobs.push(b); return 'blob:p' + blobs.length; };
+  try {
+    const vis = (x) => !state.hidden.has(x.id);
+    const linesOf = (items) => items.flatMap((it) => (it.segments ? it.segments.map((s) => s.points) : [it.points])).filter((l) => l.length > 1);
+    const allLines = linesOf([...state.doc.tracks.filter(vis), ...state.doc.routes.filter(vis)]);
+    const track = state.doc.tracks.slice().sort((a, b) => gpx.pointCount(b) - gpx.pointCount(a))[0];
+    assert.ok(allLines.length > linesOf([track]).length, 'fixture has more than the selected track');
+    store.select({ type: 'track', id: track.id });
+    buttonByText($('#props'), 'Poster …').click();
+    const dlg = openDialogEl();
+    await tick(40);
+    const stats = dlg.querySelector('[name="pstats"]'), sub = dlg.querySelector('[name="psubtitle"]'), title = dlg.querySelector('[name="ptitle"]');
+    const dist = (lines) => 'Distanz: ' + formatDistance(computeStats(lines).distance);
+    assert.match(stats.value, new RegExp('^' + dist(linesOf([track]))));
+    const one = { stats: stats.value, sub: sub.value, title: title.value };
+    const all = dlg.querySelectorAll('input').find((i) => i.getAttribute('type') === 'checkbox' && i.parentNode.textContent.includes('Alle sichtbaren'));
+    all.checked = true; all.fire('change'); await tick(40);
+    assert.match(stats.value, new RegExp('^' + dist(allLines)), 'figures cover all visible lines');
+    let svg = await blobs.at(-1).text();
+    assert.ok(svg.includes(formatDistance(computeStats(allLines).distance)), 'poster shows the new distance');
+    // the profile runs along the lines without the jumps between them
+    const profileText = svg.match(/<g id="profile">[\s\S]*?<\/g>/);
+    if (profileText) assert.ok(!/NaN/.test(profileText[0]));
+    // back to the single track: everything returns
+    all.checked = false; all.fire('change'); await tick(40);
+    assert.equal(stats.value, one.stats); assert.equal(sub.value, one.sub); assert.equal(title.value, one.title);
+    // hand-edited figures are kept, with a hint
+    stats.value = 'Distanz: 999 km\nDauer: 3 Tage'; stats.fire('change'); await tick(20);
+    all.checked = true; all.fire('change'); await tick(40);
+    assert.equal(stats.value, 'Distanz: 999 km\nDauer: 3 Tage', 'own figures are not overwritten');
+    assert.match(dlg.querySelector('.poster-note').textContent, /Kennzahlen aus Daten/);
+    buttonByText(dlg, 'Kennzahlen aus Daten').click(); await tick(40);
+    assert.match(stats.value, new RegExp('^' + dist(allLines)));
+    all.checked = false; all.fire('change'); await tick(40);
+    assert.match(stats.value, new RegExp('^' + dist(linesOf([track]))), 'recomputed figures follow the switch again');
+    dlg.close();
+  } finally { globalThis.fetch = prev; URL.createObjectURL = origCreate; }
+});

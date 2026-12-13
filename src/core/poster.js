@@ -316,7 +316,14 @@ export function buildPosterSvg({ layout: L, lines = [], waypoints = [], tiles = 
     }
   }
   const pathEl = (d, attrs) => (d ? `<path d="${d}" ${attrs}/>` : '');
-  const fillEl = (list, color) => { if (list.length) out.push(pathEl(list.join(''), `fill="${color}" fill-rule="evenodd"`)); };
+  // One path per feature: tiles carry a buffer beyond their edge, so neighbouring tiles (and overlapping
+  // features such as wood/forest) cover the same ground twice. In a single even-odd path those overlaps
+  // cancel out and show up as empty stripes along every tile border; separate paths just paint twice.
+  // Holes (islands) stay holes because even-odd still applies within each feature.
+  const fillEl = (list, color) => {
+    const parts = list.filter(Boolean);
+    if (parts.length) out.push(`<g fill="${color}" fill-rule="evenodd">${parts.map((d) => `<path d="${d}"/>`).join('')}</g>`);
+  };
   fillEl(G.wood, T.wood); fillEl(G.rock, T.rock); fillEl(G.ice, T.ice);
   // contour lines: below water and roads
   for (const index of [false, true]) {

@@ -2,7 +2,7 @@
 // No API keys, no vendor SDKs: a source is just a URL template. Users can add
 // their own templates in the settings ("Eigene Kartenquelle").
 //
-// Template placeholders: {z} {x} {y} {s} (subdomain) {-y} (TMS row).
+// Template placeholders: {z} {x} {y} {q} (quadkey) {s} (subdomain) {-y} (TMS row).
 //
 // `store` is the name of the local disk cache folder. Where the legacy Java
 // application used the same tile server, its store name is reused so that
@@ -33,6 +33,28 @@ export const TILE_SOURCES = [
     attribution: 'Quelle: Esri und Mitwirkende' },
   { id: 'esri-street', name: 'Esri World Street Map', store: 'ArcGISStreetMap', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', maxZoom: 19,
     attribution: 'Quelle: Esri und Mitwirkende' },
+  { id: 'kartverket-topo', name: 'Kartverket Topo (Norwegen)', url: 'https://cache.kartverket.no/v1/wmts/1.0.0/topo/default/webmercator/{z}/{y}/{x}.png', maxZoom: 18,
+    attribution: '© Kartverket (CC BY 4.0)' },
+  { id: 'kartverket-toporaster', name: 'Kartverket Toporaster (Norwegen)', url: 'https://cache.kartverket.no/v1/wmts/1.0.0/toporaster/default/webmercator/{z}/{y}/{x}.png', maxZoom: 18,
+    attribution: '© Kartverket (CC BY 4.0)' },
+  { id: 'wanderreitkarte', name: 'Wanderreitkarte (DE, AT)', store: 'Wanderreitkarte', url: 'https://abo.wanderreitkarte.de/{z}/{x}/{y}.png/ticket/1735673907818', maxZoom: 16,
+    attribution: '© OpenStreetMap-Mitwirkende | Darstellung: Wanderreitkarte.de' },
+  { id: 'freemap-outdoor', name: 'Freemap Outdoor (Slowakei)', url: 'https://outdoor.tiles.freemap.sk/{z}/{x}/{y}', maxZoom: 18,
+    attribution: '© OpenStreetMap-Mitwirkende | Darstellung: Freemap Slovakia (CC-BY-SA)' },
+  { id: 'usgs-relief', name: 'USGS Relief (USA)', store: 'USGS National Map Relief', url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSShadedReliefOnly/MapServer/tile/{z}/{y}/{x}', maxZoom: 16,
+    attribution: 'USGS The National Map (Public Domain)' },
+  { id: 'eniro-map', name: 'Eniro Karte (SE, NO, FI)', store: 'Eniro.com-map', url: 'https://map.eniro.com/geowebcache/service/tms1.0.0/map/{z}/{x}/{-y}.png', maxZoom: 20,
+    attribution: '© Eniro' },
+  { id: 'eniro-aerial', name: 'Eniro Luftbild (SE, NO, FI)', store: 'Eniro.com-aerial', url: 'https://map.eniro.com/geowebcache/service/tms1.0.0/aerial/{z}/{x}/{-y}.png', maxZoom: 20,
+    attribution: '© Eniro' },
+  { id: 'bing-maps', name: 'Microsoft Maps', store: 'Microsoft Maps', url: 'https://t{s}.tiles.virtualearth.net/tiles/r{q}.png?g=45', subdomains: '0123', minZoom: 1, maxZoom: 19,
+    attribution: '© Microsoft' },
+  { id: 'bing-aerial', name: 'Microsoft Virtual Earth', store: 'Microsoft Virtual Earth', url: 'https://t{s}.tiles.virtualearth.net/tiles/a{q}.jpeg?g=45', subdomains: '0123', minZoom: 1, maxZoom: 19,
+    attribution: '© Microsoft' },
+  { id: 'bing-hybrid', name: 'Microsoft Hybrid', store: 'Microsoft Hybrid', url: 'https://t{s}.tiles.virtualearth.net/tiles/h{q}.jpeg?g=45', subdomains: '0123', minZoom: 1, maxZoom: 19,
+    attribution: '© Microsoft' },
+  { id: 'bing-maps-cn', name: 'Microsoft Maps China', store: 'Microsoft Maps China', url: 'https://t{s}.tiles.ditu.live.com/tiles/r{q}.png?g=1', subdomains: '0123', minZoom: 1, maxZoom: 18,
+    attribution: '© Microsoft' },
 ];
 
 export const OVERLAY_SOURCES = [
@@ -42,6 +64,8 @@ export const OVERLAY_SOURCES = [
     attribution: 'Wege: waymarkedtrails.org (CC-BY-SA)' },
   { id: 'wmt-mtb', name: 'MTB-Routen (Waymarked Trails)', url: 'https://tile.waymarkedtrails.org/mtb/{z}/{x}/{y}.png', maxZoom: 18,
     attribution: 'Wege: waymarkedtrails.org (CC-BY-SA)' },
+  { id: 'openseamap', name: 'Seezeichen (OpenSeaMap)', store: 'OpenSeaMapLayer', url: 'https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png', minZoom: 11, maxZoom: 17,
+    attribution: 'Seezeichen: OpenSeaMap (CC-BY-SA)' },
 ];
 
 /**
@@ -54,7 +78,15 @@ export function tileUrl(source, z, x, y, proxy = null) {
   const xx = ((x % n) + n) % n; // wrap around the antimeridian
   if (proxy !== null && !source.custom) return `${proxy}tiles/${source.id}/${z}/${xx}/${y}`;
   const sub = source.subdomains ? source.subdomains[(xx + y) % source.subdomains.length] : '';
-  return source.url.replace('{z}', z).replace('{x}', xx).replace('{y}', y).replace('{-y}', n - 1 - y).replace('{s}', sub);
+  return source.url.replace('{z}', z).replace('{x}', xx).replace('{y}', y).replace('{-y}', n - 1 - y)
+    .replace('{q}', quadKey(z, xx, y)).replace('{s}', sub);
+}
+
+/** Quadkey (Bing / Virtual Earth tile address): one digit per zoom level. */
+export function quadKey(z, x, y) {
+  let q = '';
+  for (let i = z; i > 0; i--) { const m = 1 << (i - 1); q += ((x & m) ? 1 : 0) + ((y & m) ? 2 : 0); }
+  return q;
 }
 
 /** Cache folder name of a source (safe for every file system). */

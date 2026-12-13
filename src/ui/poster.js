@@ -49,12 +49,15 @@ export function parseStats(text) {
 }
 
 function profileOf(lines) {
-  const pts = lines.flat();
-  if (pts.filter((p) => Number.isFinite(p.ele)).length < 2) return null;
-  const dist = cumulativeDistance(pts);
+  // several routes/tracks: one after the other, without the straight jump from one end to the next start
   const out = [];
-  pts.forEach((p, i) => { if (Number.isFinite(p.ele)) out.push({ d: dist[i], ele: p.ele }); });
-  return out;
+  let offset = 0;
+  for (const pts of lines) {
+    const dist = cumulativeDistance(pts);
+    pts.forEach((p, i) => { if (Number.isFinite(p.ele)) out.push({ d: offset + dist[i], ele: p.ele }); });
+    offset += dist[dist.length - 1] || 0;
+  }
+  return out.length < 2 ? null : out;
 }
 
 /** Rasterise an SVG string to a PNG blob (browser only). */
@@ -95,10 +98,15 @@ async function renderBackdrop(layout, source, { muted }) {
 export function openPosterDialog() {
   const first = posterContent(false);
   if (!first.lines.length) { toast('Für ein Poster wird eine Route oder ein Track mit mindestens zwei Punkten gebraucht', 'error'); return; }
-  const auto = defaultStats(first.lines);
+  // texts derived from the data shown; they follow "all visible routes/tracks" as long as they were not edited
+  const autoTexts = (all) => {
+    const c = all ? posterContent(true) : first, d = defaultStats(c.lines);
+    return { title: c.title, subtitle: d.subtitle, statsText: statsToText(d.stats) };
+  };
+  let auto = autoTexts(false), statsEditedFor = null;
   const sources = () => [...TILE_SOURCES, ...state.settings.customSources, ...state.archives];
-  const opt = { size: 'A3', orientation: 'auto', design: 'galerie', theme: 'hell', font: 'klassisch', title: first.title, subtitle: auto.subtitle, all: false,
-    map: 'vector', rasterId: 'opentopo', muted: false, detail: 5, statsText: statsToText(auto.stats),
+  const opt = { size: 'A3', orientation: 'auto', design: 'galerie', theme: 'hell', font: 'klassisch', title: auto.title, subtitle: auto.subtitle, all: false,
+    map: 'vector', rasterId: 'opentopo', muted: false, detail: 5, statsText: auto.statsText,
     roads: true, waterways: true, boundaries: true, forest: true, places: true, peaks: true, compass: true, scaleBar: true, profile: !!profileOf(first.lines),
     coords: false, waypoints: false, lineWidth: 1, dpi: 300 };
   const preview = h('img', { class: 'poster-preview', alt: 'Poster-Vorschau' });
@@ -138,6 +146,8 @@ export function openPosterDialog() {
     const k = layout.scale >= 10000 ? 1000 : 100;
     const head = `${opt.size} ${layout.orientation === 'landscape' ? 'quer' : 'hoch'} · Maßstab ca. 1 : ${(Math.round(layout.scale / k) * k).toLocaleString('de')}`;
     const notes = [];
+    if (opt.statsText.trim() && opt.statsText !== auto.statsText && statsEditedFor !== null && statsEditedFor !== opt.all)
+      notes.push('Die Kennzahlen wurden von Hand geändert und gehören noch zur vorigen Auswahl – „Kennzahlen aus Daten“ berechnet sie für die gezeigten Routen/Tracks neu. ');
     const done = (text) => { if (mine === run) { info.textContent = `${head} · ${text}`; setChildren(note, notes); } };
     build(); // route at once, the map follows
     if (opt.map === 'none') { done('ohne Kartenhintergrund'); return; }
@@ -190,8 +200,20 @@ export function openPosterDialog() {
   const fileName = () => (opt.title || 'poster').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'poster';
   const mapSel = bind('map', selectEl(MAP_KINDS, opt.map));
   mapSel.setAttribute('name', 'pmap');
-  const statsArea = bind('statsText', h('textarea', { name: 'pstats', rows: 4, spellcheck: 'false' }));
+  const statsArea = h('textarea', { name: 'pstats', rows: 4, spellcheck: 'false' });
+  statsArea.addEventListener('change', () => { opt.statsText = statsArea.value; statsEditedFor = opt.all; refresh(); });
   statsArea.value = opt.statsText;
+  const titleIn = bind('title', h('input', { type: 'text', name: 'ptitle', value: opt.title }));
+  const subtitleIn = bind('subtitle', h('input', { type: 'text', name: 'psubtitle', value: opt.subtitle }));
+  const inputs = { title: titleIn, subtitle: subtitleIn, statsText: statsArea };
+  const allBox = h('input', { type: 'checkbox', checked: opt.all });
+  allBox.addEventListener('change', () => {
+    opt.all = allBox.checked;
+    const next = autoTexts(opt.all);
+    for (const key of Object.keys(inputs)) if (opt[key] === auto[key]) { opt[key] = next[key]; inputs[key].value = next[key]; } // own texts stay
+    auto = next;
+    refresh();
+  });
   setChildren(rasterRow, field('Kartenquelle', bind('rasterId', selectEl(sources().map((s) => [s.id, s.name]), opt.rasterId))), check('muted', 'Farben zurücknehmen'));
 
   const savePng = async () => {
@@ -217,16 +239,16 @@ export function openPosterDialog() {
         field('Linienstärke Route', bind('lineWidth', selectEl([[0.6, 'Fein'], [1, 'Normal'], [1.6, 'Kräftig'], [2.4, 'Sehr kräftig']], opt.lineWidth), true))),
       h('div', { class: 'grid2 checks' },
         check('roads', 'Straßen und Wege'), check('places', 'Ortsnamen'), check('waterways', 'Flüsse und Bäche'), check('boundaries', 'Grenzen'),
-        check('forest', 'Wald'), check('peaks', 'Gipfel (Topo)'), check('waypoints', 'Wegpunkte'), check('all', 'Alle sichtbaren Routen/Tracks')),
+        check('forest', 'Wald'), check('peaks', 'Gipfel (Topo)'), check('waypoints', 'Wegpunkte'), h('label', { class: 'check' }, allBox, 'Alle sichtbaren Routen/Tracks')),
       h('h3', {}, 'Text'),
-      field('Überschrift', bind('title', h('input', { type: 'text', name: 'ptitle', value: opt.title }))),
-      field('Unterzeile', bind('subtitle', h('input', { type: 'text', name: 'psubtitle', value: opt.subtitle }))),
+      field('Überschrift', titleIn),
+      field('Unterzeile', subtitleIn),
       field('Kennzahlen – eine pro Zeile als „Bezeichnung: Wert“', statsArea,
         'Aus den Daten vorbelegt, frei änderbar – z. B. „Dauer: 3 Tage“ ergänzen (eine Route hat keine Zeiten). Leer = keine Kennzahlen.'),
       h('div', { class: 'grid2' },
         field('Schrift', bind('font', selectEl(Object.entries(POSTER_FONTS).map(([k2, f]) => [k2, f.name]), opt.font))),
         h('div', { class: 'buttons' }, h('button', { type: 'button', title: 'Kennzahlen wieder aus den Daten berechnen',
-          onclick: () => { opt.statsText = statsToText(defaultStats(posterContent(opt.all).lines).stats); statsArea.value = opt.statsText; refresh(); } }, 'Kennzahlen aus Daten'))),
+          onclick: () => { auto = { ...auto, statsText: autoTexts(opt.all).statsText }; opt.statsText = statsArea.value = auto.statsText; statsEditedFor = null; refresh(); } }, 'Kennzahlen aus Daten'))),
       h('div', { class: 'grid2 checks' }, check('profile', 'Höhenprofil'), check('compass', 'Nordpfeil'), check('scaleBar', 'Maßstabsleiste'), check('coords', 'Koordinaten Start → Ziel')),
       h('h3', {}, 'Format'),
       h('div', { class: 'grid2' },
